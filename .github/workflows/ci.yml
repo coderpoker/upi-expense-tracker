@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [master, codex-oss-readiness]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check JavaScript syntax
+        run: |
+          for file in app.js db.js charts.js notifications.js sw.js tests/core.test.js; do
+            node --check "$file"
+          done
+
+      - name: Validate manifest.json
+        run: node -e "JSON.parse(require('fs').readFileSync('manifest.json', 'utf8'))"
+
+      - name: Run unit tests
+        run: node --test tests/core.test.js

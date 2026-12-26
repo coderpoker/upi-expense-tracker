@@ -2,11 +2,40 @@
 // Budget Reminder & Notification System
 // =============================================
 
+const ALERT_STORAGE_KEY = 'upi_tracker_last_alerts';
+
+function getAlertThreshold(percentage) {
+  if (percentage >= 100) return 100;
+  if (percentage >= 90) return 90;
+  if (percentage >= 75) return 75;
+  return null;
+}
+
 class BudgetNotifier {
-  constructor() {
+  constructor(storage) {
     this.permissionGranted = false;
     this.checkInterval = null;
-    this.lastAlerts = {}; // track last alert per budget type to avoid spam
+    this.storage = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    this.lastAlerts = this._loadAlerts();
+  }
+
+  _loadAlerts() {
+    if (!this.storage) return {};
+    try {
+      const raw = this.storage.getItem(ALERT_STORAGE_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  _saveAlerts() {
+    if (!this.storage) return;
+    try {
+      this.storage.setItem(ALERT_STORAGE_KEY, JSON.stringify(this.lastAlerts));
+    } catch {
+      // Ignore quota/storage errors in restricted contexts
+    }
   }
 
   async requestPermission() {
@@ -78,34 +107,36 @@ class BudgetNotifier {
         }
 
         const total = expenses.reduce((sum, e) => sum + e.amount, 0);
-        const percentage = (total / budget.amount) * 100;
-        const alertKey = `${budget.type}-${Math.floor(percentage / 25) * 25}`;
+        if (!budget.amount || budget.amount <= 0) continue;
 
-        // Don't re-alert for same threshold
+        const percentage = (total / budget.amount) * 100;
+        const threshold = getAlertThreshold(percentage);
+        if (threshold === null) continue;
+
+        const alertKey = `${budget.type}-${threshold}`;
         if (this.lastAlerts[alertKey]) continue;
 
-        if (percentage >= 100) {
+        if (threshold === 100) {
           this.sendNotification(
             '🚨 Budget Exceeded!',
             `${periodLabel} spending ₹${total.toLocaleString('en-IN')} has exceeded your ${budget.type} budget of ₹${budget.amount.toLocaleString('en-IN')}`,
             `exceeded-${budget.type}`
           );
-          this.lastAlerts[alertKey] = true;
-        } else if (percentage >= 90) {
+        } else if (threshold === 90) {
           this.sendNotification(
             '⚠️ Budget Alert — 90%',
             `${periodLabel} spending is at ₹${total.toLocaleString('en-IN')} of ₹${budget.amount.toLocaleString('en-IN')} ${budget.type} budget`,
             `alert90-${budget.type}`
           );
-          this.lastAlerts[alertKey] = true;
-        } else if (percentage >= 75) {
+        } else {
           this.sendNotification(
             '💡 Budget Warning — 75%',
             `${periodLabel} spending reached ₹${total.toLocaleString('en-IN')} of ₹${budget.amount.toLocaleString('en-IN')} ${budget.type} budget`,
             `alert75-${budget.type}`
           );
-          this.lastAlerts[alertKey] = true;
         }
+        this.lastAlerts[alertKey] = true;
+        this._saveAlerts();
       }
     } catch (err) {
       console.error('Budget check error:', err);
@@ -135,6 +166,7 @@ class BudgetNotifier {
   // Reset alerts at the start of each new period
   resetAlerts() {
     this.lastAlerts = {};
+    this._saveAlerts();
   }
 
   async getBudgetStatus() {
@@ -179,3 +211,7 @@ class BudgetNotifier {
 }
 
 const notifier = new BudgetNotifier();
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { BudgetNotifier, getAlertThreshold, ALERT_STORAGE_KEY };
+}

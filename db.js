@@ -11,6 +11,16 @@ const STORES = {
   SETTINGS: 'settings',
 };
 
+const VALID_BUDGET_TYPES = new Set(['daily', 'weekly', 'monthly']);
+
+function parsePositiveAmount(value, label = 'Amount') {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) {
+    throw new Error(`${label} must be a positive number`);
+  }
+  return num;
+}
+
 class ExpenseDB {
   constructor() {
     this.db = null;
@@ -60,11 +70,15 @@ class ExpenseDB {
   // ---------- Expense CRUD ----------
 
   async addExpense(expense) {
+    if (!expense || typeof expense !== 'object') {
+      throw new Error('Expense record must be an object');
+    }
+    const amount = parsePositiveAmount(expense.amount);
     const db = await this.open();
     const now = new Date();
     const record = {
       ...expense,
-      amount: parseFloat(expense.amount),
+      amount,
       date: expense.date || now.toISOString().split('T')[0],
       time: expense.time || now.toTimeString().split(' ')[0].substring(0, 5),
       createdAt: now.toISOString(),
@@ -76,12 +90,20 @@ class ExpenseDB {
       const request = store.add(record);
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
     });
   }
 
   async updateExpense(id, updates) {
+    if (!updates || typeof updates !== 'object') {
+      throw new Error('Updates must be an object');
+    }
+    if (updates.amount !== undefined) {
+      parsePositiveAmount(updates.amount);
+    }
     const db = await this.open();
-    return new Promise(async (resolve, reject) => {
+    return new Promise((resolve, reject) => {
       const tx = db.transaction(STORES.EXPENSES, 'readwrite');
       const store = tx.objectStore(STORES.EXPENSES);
       const getReq = store.get(id);
@@ -89,12 +111,14 @@ class ExpenseDB {
         const existing = getReq.result;
         if (!existing) return reject(new Error('Not found'));
         const updated = { ...existing, ...updates, id };
-        if (updates.amount) updated.amount = parseFloat(updates.amount);
+        if (updates.amount !== undefined) updated.amount = parsePositiveAmount(updates.amount);
         const putReq = store.put(updated);
         putReq.onsuccess = () => resolve(updated);
         putReq.onerror = () => reject(putReq.error);
       };
       getReq.onerror = () => reject(getReq.error);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
     });
   }
 
@@ -172,14 +196,20 @@ class ExpenseDB {
   // ---------- Budget CRUD ----------
 
   async setBudget(type, amount) {
+    if (!VALID_BUDGET_TYPES.has(type)) {
+      throw new Error(`Invalid budget type: ${type}`);
+    }
+    const parsedAmount = parsePositiveAmount(amount, 'Budget amount');
     const db = await this.open();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORES.BUDGETS, 'readwrite');
       const store = tx.objectStore(STORES.BUDGETS);
-      const record = { type, amount: parseFloat(amount), updatedAt: new Date().toISOString() };
+      const record = { type, amount: parsedAmount, updatedAt: new Date().toISOString() };
       const request = store.put(record);
       request.onsuccess = () => resolve(record);
       request.onerror = () => reject(request.error);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
     });
   }
 
@@ -239,18 +269,30 @@ class ExpenseDB {
 
   async importData(jsonString) {
     const data = JSON.parse(jsonString);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('Backup file must be a JSON object');
+    }
+    if (data.expenses !== undefined && !Array.isArray(data.expenses)) {
+      throw new Error('Backup expenses field must be an array');
+    }
+    if (data.budgets !== undefined && !Array.isArray(data.budgets)) {
+      throw new Error('Backup budgets field must be an array');
+    }
+
     const db = await this.open();
 
     if (data.expenses) {
       const tx = db.transaction(STORES.EXPENSES, 'readwrite');
       const store = tx.objectStore(STORES.EXPENSES);
       for (const expense of data.expenses) {
-        delete expense.id;
-        store.add(expense);
+        const record = { ...expense, amount: parsePositiveAmount(expense.amount) };
+        delete record.id;
+        store.add(record);
       }
       await new Promise((res, rej) => {
         tx.oncomplete = res;
-        tx.onerror = rej;
+        tx.onerror = () => rej(tx.error);
+        tx.onabort = () => rej(tx.error || new Error('Import aborted'));
       });
     }
 
@@ -258,11 +300,15 @@ class ExpenseDB {
       const tx = db.transaction(STORES.BUDGETS, 'readwrite');
       const store = tx.objectStore(STORES.BUDGETS);
       for (const budget of data.budgets) {
-        store.put(budget);
+        if (!VALID_BUDGET_TYPES.has(budget.type)) {
+          throw new Error(`Invalid budget type: ${budget.type}`);
+        }
+        store.put({ ...budget, amount: parsePositiveAmount(budget.amount, 'Budget amount') });
       }
       await new Promise((res, rej) => {
         tx.oncomplete = res;
-        tx.onerror = rej;
+        tx.onerror = () => rej(tx.error);
+        tx.onabort = () => rej(tx.error || new Error('Import aborted'));
       });
     }
   }
@@ -270,3 +316,7 @@ class ExpenseDB {
 
 // Singleton
 const db = new ExpenseDB();
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { ExpenseDB, STORES, VALID_BUDGET_TYPES, parsePositiveAmount };
+}
