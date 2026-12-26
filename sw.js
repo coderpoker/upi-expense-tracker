@@ -3,7 +3,7 @@
 // =============================================
 
 // Bump version to force cache refresh on deploy
-const CACHE_NAME = 'upi-tracker-v2';
+const CACHE_NAME = 'upi-tracker-v3';
 
 // Use relative paths so the SW works regardless of deployment subdirectory
 const ASSETS = [
@@ -39,9 +39,12 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Fetch — network-first for navigation, cache-first for assets
+// Fetch — network-first for navigation, cache-first for same-origin GET assets
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+
   const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
 
   // For navigation requests (HTML pages), use network-first
   // This prevents stale cached routes from causing 404s
